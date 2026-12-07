@@ -1,30 +1,75 @@
 ZoneMinder: neolink:// Source Path for Reolink cameras that only speak Baichuan
 (TCP 9000; no RTSP, ONVIF or HTTP). zmneolink.pl runs one neolink per such
-monitor on loopback and zmc reads its RTSP stream. Off unless ZM_PATH_NEOLINK
-names the neolink binary.
+monitor on loopback and zmc reads its RTSP stream. Used when neolink is an
+executable file at ZM_PATH_NEOLINK, which defaults to where neolink is at
+build time, else /usr/bin/neolink; an empty ZM_PATH_NEOLINK turns it off.
+No conf.d line and no "zmupdate.pl -f" are needed for it to start. The user
+guide section in the patch says which neolink build is recommended and why.
 
 For www-misc/zoneminder[neolink] in the oubliette overlay. Not in upstream
 ZoneMinder. Made against master b2f3c89f5; applies to ad47988da (the
 1.39.59_pre20261207 snapshot) and to master ae44bf16b.
 
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8f44d96f0..a54fd23ea 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -131,6 +131,7 @@ mark_as_advanced(
+   ZM_PATH_UNAME
+   ZM_PATH_IP
+   ZM_PATH_IFCONFIG
++  ZM_PATH_NEOLINK
+   ZM_CONFIG_DIR
+   ZM_CONFIG_SUBDIR
+   ZM_DETECT_SYSTEMD
+@@ -249,6 +250,8 @@ set(ZM_PATH_IP "" CACHE PATH
+   "Full path to compatible ip binary. Leave empty for automatic detection.")
+ set(ZM_PATH_IFCONFIG "" CACHE PATH
+   "Full path to compatible ifconfig binary. Leave empty for automatic detection.")
++set(ZM_PATH_NEOLINK "" CACHE PATH
++  "Full path to the optional neolink binary. Leave empty for automatic detection.")
+ set(ZM_CONFIG_DIR "${CMAKE_INSTALL_FULL_SYSCONFDIR}/zm" CACHE PATH
+   "Location of ZoneMinder configuration, default system config directory")
+ set(ZM_CONFIG_SUBDIR "${ZM_CONFIG_DIR}/conf.d" CACHE PATH
+@@ -946,6 +949,19 @@ if(ZM_PATH_ARP STREQUAL "")
+   endif()
+ endif()
+ 
++# Find the path to neolink (optional, for neolink:// monitor paths). It is
++# often installed after ZoneMinder is built, and ZoneMinder checks for it again
++# each time it starts, so a build host without it gets the usual place.
++if(ZM_PATH_NEOLINK STREQUAL "")
++  find_program(NEOLINK_EXECUTABLE neolink)
++  if(NEOLINK_EXECUTABLE)
++    set(ZM_PATH_NEOLINK "${NEOLINK_EXECUTABLE}")
++    mark_as_advanced(NEOLINK_EXECUTABLE)
++  else()
++    set(ZM_PATH_NEOLINK "/usr/bin/neolink")
++  endif()
++endif()
++
+ # Find the path to an arp-scan compatible executable
+ if(ZM_PATH_ARP_SCAN STREQUAL "")
+   find_program(ARP_SCAN_EXECUTABLE arp-scan)
 diff --git a/conf.d/01-system-paths.conf.in b/conf.d/01-system-paths.conf.in
-index 3a047b008..46134d0bf 100644
+index 3a047b008..c84e8ab6e 100644
 --- a/conf.d/01-system-paths.conf.in
 +++ b/conf.d/01-system-paths.conf.in
-@@ -75,3 +75,8 @@ ZM_PATH_SHUTDOWN="@ZM_PATH_SHUTDOWN@"
+@@ -75,3 +75,9 @@ ZM_PATH_SHUTDOWN="@ZM_PATH_SHUTDOWN@"
  
  # Path to FFmpeg binary
  ZM_PATH_FFMPEG="@FFMPEG_EXECUTABLE@"
 +
 +# Path to the neolink binary, for Reolink cameras that only speak Baichuan
-+# (TCP port 9000, no RTSP or ONVIF). With it set, ZoneMinder runs a neolink for
-+# each monitor whose Source Path is neolink://host. Empty: not used.
-+ZM_PATH_NEOLINK=
++# (TCP port 9000, no RTSP or ONVIF). When an executable file is there,
++# ZoneMinder runs a neolink for each monitor whose Source Path is
++# neolink://host. Not installed, or empty: not used.
++ZM_PATH_NEOLINK="@ZM_PATH_NEOLINK@"
 diff --git a/docs/userguide/definemonitor/definemonitor_source.rst b/docs/userguide/definemonitor/definemonitor_source.rst
-index 9994694bc..cbe8a87fb 100644
+index 9994694bc..5d5d8578b 100644
 --- a/docs/userguide/definemonitor/definemonitor_source.rst
 +++ b/docs/userguide/definemonitor/definemonitor_source.rst
-@@ -92,6 +92,38 @@ Listed below are the parameters unique to FFmpeg Source. Please also see :ref:`c
+@@ -92,6 +92,47 @@ Listed below are the parameters unique to FFmpeg Source. Please also see :ref:`c
  
      Limited GPU support. Note that GPU support has not yet been fully implemented in ZoneMinder. Use at your own risk with expectation that functionality may change in the future.
  
@@ -35,9 +80,8 @@ index 9994694bc..cbe8a87fb 100644
 +
 +Setup, once per server:
 +
-+#. Install neolink and the GStreamer plugins it needs (base, good, bad and the RTSP server library).
-+#. Set ``ZM_PATH_NEOLINK`` to the neolink binary in a file under ``/etc/zm/conf.d/``, for example ``ZM_PATH_NEOLINK=/usr/bin/neolink``.
-+#. Restart ZoneMinder.
++#. Install neolink and the GStreamer plugins it needs (base, good, bad and the RTSP server library). Which neolink is covered below.
++#. Restart ZoneMinder. It looks for neolink at ``ZM_PATH_NEOLINK`` each time it starts. That is where neolink was when ZoneMinder was built, or ``/usr/bin/neolink``; ``/etc/zm/conf.d/01-system-paths.conf`` shows the value. If yours is somewhere else, set it in a file of your own under ``/etc/zm/conf.d/``, for example ``ZM_PATH_NEOLINK=/usr/local/bin/neolink``.
 +
 +Then add a monitor with Source Type ``FFmpeg`` and:
 +
@@ -49,12 +93,22 @@ index 9994694bc..cbe8a87fb 100644
 +
 +Each neolink listens on the loopback address only, on ``ZM_NEOLINK_PORT`` (default 8654) plus the monitor's Id. ZoneMinder restarts it when the monitor is changed, when it exits, when it loses the camera and when the capture process cannot open its stream for 90 seconds. Its messages are in the ZoneMinder log under the ``zmneolink`` component.
 +
-+Without ``ZM_PATH_NEOLINK`` the feature is off: no neolink is started, nothing listens on those ports, and a monitor with a ``neolink://`` path does not capture and logs that neolink is needed.
++Without an executable file at ``ZM_PATH_NEOLINK`` the feature is off: no neolink is started, nothing listens on those ports, and a monitor with a ``neolink://`` path does not capture and logs that neolink is needed. The monitor keeps retrying, as for any camera that is away, and captures after neolink is installed and ZoneMinder restarted. Setting ``ZM_PATH_NEOLINK=`` (empty) turns it off where neolink is installed.
++
++Which neolink to install:
++
++ZoneMinder runs whatever program is at ``ZM_PATH_NEOLINK`` and does not depend on a particular build. There are several, and they differ in ways that matter here:
++
++- The original, `QuantumEntangledAndy/neolink <https://github.com/QuantumEntangledAndy/neolink>`__, at 0.6.3 and on its master branch (unchanged since January 2025). It fails to play some sub streams (the client gets ``503 Service Unavailable``), and a second RTSP client of a camera freezes the first. ZoneMinder is that second client whenever a Secondary Path, go2rtc or RTSP2Web reads the same camera, and its capture then stops without an error.
++- `neolink-hub <https://github.com/calebdame/neolink-hub>`__, a fork of it. It fixes both, hands one camera stream to any number of clients, and has tests for its RTSP server.
++
++neolink-hub is the recommended one, and the one this feature was developed with (commit ``94c3b56``, December 2026). With a Reolink B1200 from an NVR kit, 30 of 30 extra plays worked next to a long-running reader on the sub stream and on the main stream, and its memory stayed level over seven minutes. Not tested: days of uptime, a camera reboot, other camera models.
++
++Treat that as a starting point and check the build you choose against your own cameras before you rely on it: both streams, a second viewer while ZoneMinder records, and a day or more of recording. If you stay on the original, use ``/main`` only and no Secondary Path, go2rtc or RTSP2Web on these monitors.
 +
 +Limits:
 +
 +- Video and audio only. PTZ, motion events and two-way audio are not carried.
-+- neolink 0.6.3 and its master branch up to January 2025 fail to play some sub streams (the client gets ``503 Service Unavailable``). Use ``/main``, or a neolink build with that fixed.
 +- On a multi-server installation, neolink runs on the server the monitor is assigned to.
 +- go2rtc, RTSP2Web and Janus are given the loopback address, so they reach these monitors only when they run on the same host as ZoneMinder. Each is one more client of that monitor's neolink.
 +- The monitor's Username and Password are the camera's Baichuan login. A Secondary Path that is not ``neolink://`` gets no credentials from them; put its login in that path.
@@ -84,7 +138,7 @@ index 4fa99eddd..8df40fce9 100644
  if(NOT ZM_NO_X10)
    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/zmx10.pl" DESTINATION "${CMAKE_INSTALL_FULL_BINDIR}" PERMISSIONS OWNER_WRITE OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/scripts/ZoneMinder/lib/ZoneMinder/ConfigData.pm.in b/scripts/ZoneMinder/lib/ZoneMinder/ConfigData.pm.in
-index f8bbf6915..c55553042 100644
+index f8bbf6915..fab8e2b21 100644
 --- a/scripts/ZoneMinder/lib/ZoneMinder/ConfigData.pm.in
 +++ b/scripts/ZoneMinder/lib/ZoneMinder/ConfigData.pm.in
 @@ -1088,6 +1088,21 @@ our @options = (
@@ -100,7 +154,7 @@ index f8bbf6915..c55553042 100644
 +      vendor's Baichuan protocol on TCP port 9000. A monitor with a
 +      Source Path of neolink://host is read through neolink, which
 +      ZoneMinder runs itself, one for each such monitor, when
-+      ZM_PATH_NEOLINK is set. Each serves its camera as RTSP on
++      neolink is installed at ZM_PATH_NEOLINK. Each serves its camera as RTSP on
 +      127.0.0.1, at this port plus the monitor's Id. Change it only
 +      if something else on the server uses ports in that range.`,
 +    type  =>  $types{integer},
@@ -109,21 +163,23 @@ index f8bbf6915..c55553042 100644
    {
      name        => 'ZM_MIN_RTP_PORT',
      default     => '40200',
-@@ -1155,6 +1170,25 @@ our @options = (
+@@ -1155,6 +1170,27 @@ our @options = (
      category    => 'images',
      system      => 1,
    },
 +  {
 +    name        => 'ZM_PATH_NEOLINK',
-+    default     => '',
++    default     => '@ZM_PATH_NEOLINK@',
 +    description => 'Path to (optional) neolink, for Reolink cameras that only speak Baichuan',
 +    help        => 'Some Reolink cameras have no RTSP or ONVIF and speak only the
-+      vendor\'s Baichuan protocol on TCP port 9000. With the path to an
-+      installed neolink (https://github.com/QuantumEntangledAndy/neolink)
-+      here, ZoneMinder runs one for every monitor whose Source Path is
-+      neolink://host[:port][/main|/sub|/extern][?channel=N], writes its
-+      configuration from the monitor and restarts it when it stops
-+      serving the camera. Leave it empty if you have no such camera.~~
++      vendor\'s Baichuan protocol on TCP port 9000. When neolink
++      (https://github.com/QuantumEntangledAndy/neolink) is installed
++      at this path, ZoneMinder runs one for every monitor whose Source
++      Path is neolink://host[:port][/main|/sub|/extern][?channel=N],
++      writes its configuration from the monitor and restarts it when
++      it stops serving the camera. The file is looked for each time
++      ZoneMinder starts; without it nothing is run. An empty value
++      turns this off.~~
 +~~
 +      Please note this cannot be edited through the Web UI or API.~~
 +      It can only be changed through .conf files in @ZM_CONFIG_SUBDIR@~~
@@ -137,10 +193,10 @@ index f8bbf6915..c55553042 100644
      default     => '',
 diff --git a/scripts/ZoneMinder/lib/ZoneMinder/Neolink.pm b/scripts/ZoneMinder/lib/ZoneMinder/Neolink.pm
 new file mode 100644
-index 000000000..eb8ccdc31
+index 000000000..a9553161d
 --- /dev/null
 +++ b/scripts/ZoneMinder/lib/ZoneMinder/Neolink.pm
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,229 @@
 +# ==========================================================================
 +#
 +# ZoneMinder Neolink Module
@@ -180,7 +236,16 @@ index 000000000..eb8ccdc31
 +
 +require Exporter;
 +our @ISA = qw(Exporter);
-+our @EXPORT_OK = qw(is_neolink_url parse_neolink_url camera_name toml_string build_config monitor_port);
++our @EXPORT_OK = qw(is_neolink_url parse_neolink_url camera_name toml_string build_config monitor_port neolink_binary);
++
++# ZM_PATH_NEOLINK as the program to run, or undef when neolink is not
++# installed there: it must be the absolute path of an executable file.
++# IsExecutableFile() in src/zm_utils.cpp is zmc's side of the same question.
++sub neolink_binary {
++  my $path = shift;
++  my ($binary) = (defined($path) ? $path : '') =~ m{^(/[\w.+/-]+)$};
++  return (defined($binary) and -f $binary and -x _) ? $binary : undef;
++}
 +
 +sub is_neolink_url {
 +  my $url = shift;
@@ -377,10 +442,10 @@ index 08de54cca..ac0a130ec 100644
  if ( $Config{ZM_OPT_USE_EVENTNOTIFICATION} ) {
 diff --git a/scripts/zmneolink.pl.in b/scripts/zmneolink.pl.in
 new file mode 100644
-index 000000000..22bc5081e
+index 000000000..0d62fdccb
 --- /dev/null
 +++ b/scripts/zmneolink.pl.in
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,474 @@
 +#!@PERL_EXECUTABLE@ -wT
 +#
 +# ==========================================================================
@@ -416,8 +481,8 @@ index 000000000..22bc5081e
 +
 +Some Reolink cameras have no RTSP or ONVIF and speak only the vendor's
 +Baichuan protocol on TCP port 9000. neolink logs in to such a camera and
-+serves it as RTSP. This script, started by zmpkg.pl when ZM_PATH_NEOLINK is
-+set, runs one neolink for each monitor of this server whose Source Path or
++serves it as RTSP. This script, started by zmpkg.pl when neolink is
++installed at ZM_PATH_NEOLINK, runs one neolink for each monitor of this server whose Source Path or
 +Secondary Path is neolink://host[:port][/main|/sub|/extern][?channel=N],
 +the way each monitor has its own zmc: a camera that is away, or a monitor
 +being edited, does not interrupt the others.
@@ -461,7 +526,7 @@ index 000000000..22bc5081e
 +
 +@EXTRA_PERL_LIB@
 +use ZoneMinder;
-+use ZoneMinder::Neolink qw(build_config monitor_port);
++use ZoneMinder::Neolink qw(build_config monitor_port neolink_binary);
 +use Fcntl qw(O_WRONLY O_CREAT O_TRUNC O_NONBLOCK F_GETFL F_SETFL);
 +use POSIX qw(:sys_wait_h);
 +use autouse 'Pod::Usage'=>qw(pod2usage);
@@ -487,14 +552,23 @@ index 000000000..22bc5081e
 +$SIG{INT} = \&TermHandler;
 +
 +# The program is run as it is named, without a shell.
-+my ($neolink) = (defined($Config{ZM_PATH_NEOLINK}) ? $Config{ZM_PATH_NEOLINK} : '') =~ m{^(/[\w.+/-]+)$};
-+if (!$neolink or !-x $neolink) {
-+  Error('ZM_PATH_NEOLINK is not the path of an executable neolink: not started');
++# A conf.d or a database from before these options existed has neither. zmc
++# then uses what it was built with, and this must agree with it on both.
++my $neolink_path = $Config{ZM_PATH_NEOLINK} // '@ZM_PATH_NEOLINK@';
++my $neolink = neolink_binary($neolink_path);
++if (!$neolink) {
++  Error("ZM_PATH_NEOLINK ($neolink_path) is not the path of an executable neolink: not started");
 +  exit(1);
 +}
-+my ($base_port) = (defined($Config{ZM_NEOLINK_PORT}) ? $Config{ZM_NEOLINK_PORT} : '') =~ /^([0-9]{1,5})$/;
++my $port_option = $Config{ZM_NEOLINK_PORT};
++if (!defined($port_option)) {
++  ZoneMinder::Config::loadConfigData();
++  $port_option = $ZoneMinder::ConfigData::options_hash{ZM_NEOLINK_PORT}{default};
++  Warning("ZM_NEOLINK_PORT is not in the database, using $port_option. Run zmupdate.pl -f to add it.");
++}
++my ($base_port) = $port_option =~ /^([0-9]{1,5})$/;
 +if (!$base_port or $base_port > 65535) {
-+  Error('ZM_NEOLINK_PORT is not a port: not started');
++  Error("ZM_NEOLINK_PORT ($port_option) is not a port: not started");
 +  exit(1);
 +}
 +my ($socks) = $Config{ZM_PATH_SOCKS} =~ m{^(/[\w.+/-]+)$};
@@ -847,29 +921,46 @@ index 000000000..22bc5081e
 +1;
 +__END__
 diff --git a/scripts/zmpkg.pl.in b/scripts/zmpkg.pl.in
-index 4a0bd33f7..51ed912b9 100644
+index 4a0bd33f7..1d8828df1 100644
 --- a/scripts/zmpkg.pl.in
 +++ b/scripts/zmpkg.pl.in
-@@ -271,6 +271,14 @@ if ( $command =~ /^(?:start|restart)$/ ) {
+@@ -36,6 +36,7 @@ use ZoneMinder::Monitor;
+ use ZoneMinder::Server;
+ use ZoneMinder::State;
+ use ZoneMinder::Filter;
++use ZoneMinder::Neolink qw(neolink_binary);
+ use DBI;
+ use POSIX;
+ use Time::HiRes qw/gettimeofday/;
+@@ -271,6 +272,13 @@ if ( $command =~ /^(?:start|restart)$/ ) {
      if ( $Config{ZM_MIN_RTSP_PORT} ) {
        runCommand('zmdc.pl start zm_rtsp_server');
      }
-+    # neolink serves Reolink cameras that only speak Baichuan (neolink:// paths)
-+    if ( $Config{ZM_PATH_NEOLINK} ) {
-+      if ( -x $Config{ZM_PATH_NEOLINK} ) {
-+        runCommand('zmdc.pl start zmneolink.pl');
-+      } else {
-+        Error("ZM_PATH_NEOLINK ($Config{ZM_PATH_NEOLINK}) is not an executable file: neolink:// monitors will not capture");
-+      }
++    # neolink serves Reolink cameras that only speak Baichuan (neolink:// paths).
++    # It is optional: without it nothing is started, and zmc says so for a
++    # monitor that needs it. No setting at all (a conf.d and a database from
++    # before the option existed): where the build expects it, as zmc does.
++    if ( neolink_binary($Config{ZM_PATH_NEOLINK} // '@ZM_PATH_NEOLINK@') ) {
++      runCommand('zmdc.pl start zmneolink.pl');
 +    }
      # run and pass parameters to AlarmServer.py
      if ($Config{ZM_OPT_USE_ALARMSERVER} ) {
         my $cmd='zmdc.pl start zmalarm-server.py '. $Config{ZM_OPT_ALS_PORT};
 diff --git a/src/zm_config.cpp b/src/zm_config.cpp
-index 5c31d5b65..af9616c05 100644
+index 5c31d5b65..b88f83dff 100644
 --- a/src/zm_config.cpp
 +++ b/src/zm_config.cpp
-@@ -258,6 +258,8 @@ void process_configfile(char const *configFile) {
+@@ -40,6 +40,9 @@
+ void zmLoadStaticConfig() {
+   // Start over, so that a reload forgets a line that has been removed.
+   staticConfig.file_options.clear();
++  // neolink is optional and looked for where the build expects it. A conf.d
++  // kept from before the option existed has no line for it.
++  staticConfig.PATH_NEOLINK = ZM_PATH_NEOLINK_DEFAULT;
+   // Process name, value pairs from the main config file first
+   process_configfile(ZM_CONFIG);
+ 
+@@ -258,6 +261,8 @@ void process_configfile(char const *configFile) {
        staticConfig.PATH_MAP = std::string(val_ptr);
      else if ( strcasecmp(name_ptr, "ZM_PATH_SOCKS") == 0 )
        staticConfig.PATH_SOCKS = std::string(val_ptr);
@@ -890,11 +981,22 @@ index 8dea58d4c..489e729dd 100644
    std::string PATH_LOGS;
    std::string PATH_SWAP;
    std::string PATH_ARP;
+diff --git a/src/zm_config_data.h.in b/src/zm_config_data.h.in
+index faa26ee08..9d01b069d 100644
+--- a/src/zm_config_data.h.in
++++ b/src/zm_config_data.h.in
+@@ -24,5 +24,6 @@
+ #define ZM_CONFIG_SUBDIR "@ZM_CONFIG_SUBDIR@"  // Path to the ZoneMinder config subfolder
+ #define ZM_VERSION        "@VERSION@"  // ZoneMinder Version
+ #define ZM_FONTDIR       "@ZM_FONTDIR@"  // Path to font directory
++#define ZM_PATH_NEOLINK_DEFAULT "@ZM_PATH_NEOLINK@"  // ZM_PATH_NEOLINK when no config file sets it
+ 
+ #endif // ZM_CONFIG_DATA_H
 diff --git a/src/zm_monitor.cpp b/src/zm_monitor.cpp
-index 462af8d20..4d6ad5436 100644
+index 462af8d20..712b727dc 100644
 --- a/src/zm_monitor.cpp
 +++ b/src/zm_monitor.cpp
-@@ -520,6 +520,37 @@ void Monitor::Load(MYSQL_ROW dbrow, bool load_zones=true, Purpose p = QUERY) {
+@@ -520,6 +520,43 @@ void Monitor::Load(MYSQL_ROW dbrow, bool load_zones=true, Purpose p = QUERY) {
    col++;
    second_path = dbrow[col] ? dbrow[col] : "";
    col++;
@@ -905,11 +1007,17 @@ index 462af8d20..4d6ad5436 100644
 +  // camera's credentials stay with zmneolink.pl.
 +  for (std::string *source : {&path, &second_path}) {
 +    if (!IsNeolinkUrl(*source)) continue;
-+    // Without neolink nothing listens on that port. The path is left as it
-+    // is, which ffmpeg refuses as an unknown protocol: no connection is made.
++    // Without neolink installed nothing listens on that port. The path is
++    // left as it is, which ffmpeg refuses as an unknown protocol: no
++    // connection is made. zmpkg.pl starts zmneolink.pl on the same test.
 +    if (staticConfig.PATH_NEOLINK.empty()) {
-+      Error("Monitor %u: %s needs neolink, and ZM_PATH_NEOLINK is not set",
++      Error("Monitor %u: %s needs neolink, and ZM_PATH_NEOLINK is empty",
 +            id, url_for_log(*source).c_str());
++      continue;
++    }
++    if (!IsExecutableFile(staticConfig.PATH_NEOLINK)) {
++      Error("Monitor %u: %s needs neolink, and ZM_PATH_NEOLINK (%s) is not an executable file",
++            id, url_for_log(*source).c_str(), staticConfig.PATH_NEOLINK.c_str());
 +      continue;
 +    }
 +    const std::string helper_url = NeolinkHelperUrl(
@@ -933,10 +1041,10 @@ index 462af8d20..4d6ad5436 100644
    col++;
    camera_height = atoi(dbrow[col]);
 diff --git a/src/zm_utils.cpp b/src/zm_utils.cpp
-index cd72d1204..82235f0f9 100644
+index cd72d1204..8baf79cfd 100644
 --- a/src/zm_utils.cpp
 +++ b/src/zm_utils.cpp
-@@ -563,6 +563,109 @@ std::string UrlWithCredentials(const std::string &url, const std::string &user,
+@@ -563,6 +563,115 @@ std::string UrlWithCredentials(const std::string &url, const std::string &user,
    return url.substr(0, scheme_end) + credentials + url.substr(scheme_end);
  }
  
@@ -959,6 +1067,12 @@ index cd72d1204..82235f0f9 100644
 +    if (std::tolower(static_cast<unsigned char>(url[i])) != kNeolinkScheme[i]) return false;
 +  }
 +  return true;
++}
++
++bool IsExecutableFile(const std::string &path) {
++  struct stat st;
++  if (path.empty() or stat(path.c_str(), &st) != 0 or !S_ISREG(st.st_mode)) return false;
++  return access(path.c_str(), X_OK) == 0;
 +}
 +
 +std::string NeolinkHelperUrl(const std::string &url, int helper_port) {
@@ -1047,10 +1161,10 @@ index cd72d1204..82235f0f9 100644
    while (!input.eof() && input.peek() > 0) {
      //Should eat "param1="
 diff --git a/src/zm_utils.h b/src/zm_utils.h
-index d3646dc23..80f0965fe 100644
+index d3646dc23..5352b69c9 100644
 --- a/src/zm_utils.h
 +++ b/src/zm_utils.h
-@@ -204,6 +204,17 @@ std::string request_for_log(const std::string &request);
+@@ -204,6 +204,20 @@ std::string request_for_log(const std::string &request);
  // authorization are replaced with "<not logged>".
  std::string options_for_log(const std::string &options);
  
@@ -1064,16 +1178,19 @@ index d3646dc23..80f0965fe 100644
 +// The camera name in it must match camera_name() in ZoneMinder::Neolink.
 +bool IsNeolinkUrl(const std::string &url);
 +std::string NeolinkHelperUrl(const std::string &url, int helper_port);
++// Whether path is a regular file this process may execute: neolink is
++// optional, and used only when it is installed at ZM_PATH_NEOLINK.
++bool IsExecutableFile(const std::string &path);
 +
  std::string UriEncode(const std::string &value);
  // url with user:pass@ inserted after its scheme://, as stored (not encoded: a
  // value already percent-encoded by the operator must reach the camera as is). A url without a scheme is taken to be RTSP. Any scheme is
 diff --git a/tests/perl/test_neolink_config.pl b/tests/perl/test_neolink_config.pl
 new file mode 100644
-index 000000000..4886e1adc
+index 000000000..c0300646b
 --- /dev/null
 +++ b/tests/perl/test_neolink_config.pl
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,102 @@
 +#!/usr/bin/perl
 +# ZoneMinder::Neolink turns monitors with a neolink:// Source Path into the
 +# configuration zmneolink.pl gives neolink. The camera name must be the one
@@ -1084,7 +1201,7 @@ index 000000000..4886e1adc
 +use warnings;
 +use FindBin;
 +use lib "$FindBin::Bin/../../scripts/ZoneMinder/lib";
-+use ZoneMinder::Neolink qw(is_neolink_url parse_neolink_url camera_name toml_string build_config monitor_port);
++use ZoneMinder::Neolink qw(is_neolink_url parse_neolink_url camera_name toml_string build_config monitor_port neolink_binary);
 +
 +my $failures = 0;
 +sub check { my ($n, $ok) = @_; print(($ok ? 'ok' : 'FAIL')." - $n\n"); $failures++ if !$ok; }
@@ -1167,13 +1284,20 @@ index 000000000..4886e1adc
 +($text) = build_config(8654, [ { Id=>1, Path=>'neolink://[fd00::5]:9001', SecondPath=>'', User=>'a', Pass=>'b' } ]);
 +check('an IPv6 address is bracketed', $text =~ /^address = "\[fd00::5\]:9001"$/m && $text =~ /^name = "fd00__5_9001_0"$/m);
 +
++# neolink is optional: it is run only when it is installed at ZM_PATH_NEOLINK.
++check('an executable file is the program to run', (neolink_binary('/bin/sh') // '') eq '/bin/sh');
++check('no file, a directory, a file without the x bit: not installed',
++  !defined(neolink_binary('/nonexistent/neolink')) && !defined(neolink_binary('/bin')) && !defined(neolink_binary('/etc/passwd')));
++check('empty and undef: off', !defined(neolink_binary('')) && !defined(neolink_binary(undef)));
++check('a relative path, or one with shell characters, is not run', !defined(neolink_binary('bin/sh')) && !defined(neolink_binary('/bin/sh;id')));
++
 +print($failures ? "$failures FAILED\n" : "all passed\n");
 +exit($failures ? 1 : 0);
 diff --git a/tests/zm_utils.cpp b/tests/zm_utils.cpp
-index 5061ae85c..096b7d7fc 100644
+index 5061ae85c..c8be4d315 100644
 --- a/tests/zm_utils.cpp
 +++ b/tests/zm_utils.cpp
-@@ -727,6 +727,56 @@ TEST_CASE("UrlHost") {
+@@ -727,6 +727,65 @@ TEST_CASE("UrlHost") {
    REQUIRE(UrlHost("") == "");
  }
  
@@ -1183,6 +1307,15 @@ index 5061ae85c..096b7d7fc 100644
 +  REQUIRE_FALSE(IsNeolinkUrl("rtsp://192.168.1.60/neolink://x"));
 +  REQUIRE_FALSE(IsNeolinkUrl("neolink:/cam"));
 +  REQUIRE_FALSE(IsNeolinkUrl(""));
++}
++
++TEST_CASE("IsExecutableFile: neolink is used only when it is installed") {
++  REQUIRE(IsExecutableFile("/bin/sh"));
++  REQUIRE_FALSE(IsExecutableFile(""));
++  REQUIRE_FALSE(IsExecutableFile("/nonexistent/neolink"));
++  // A directory has the x bit and is not a program.
++  REQUIRE_FALSE(IsExecutableFile("/bin"));
++  REQUIRE_FALSE(IsExecutableFile("/etc/passwd"));
 +}
 +
 +TEST_CASE("NeolinkHelperUrl: the neolink RTSP url for a neolink:// path") {
