@@ -1,0 +1,1232 @@
+ZoneMinder: neolink:// Source Path for Reolink cameras that only speak Baichuan
+(TCP 9000; no RTSP, ONVIF or HTTP). zmneolink.pl runs one neolink per such
+monitor on loopback and zmc reads its RTSP stream. Off unless ZM_PATH_NEOLINK
+names the neolink binary.
+
+For www-misc/zoneminder[neolink] in the oubliette overlay. Not in upstream
+ZoneMinder. Made against master b2f3c89f5; applies to ad47988da (the
+1.39.59_pre20261207 snapshot) and to master ae44bf16b.
+
+diff --git a/conf.d/01-system-paths.conf.in b/conf.d/01-system-paths.conf.in
+index 3a047b008..46134d0bf 100644
+--- a/conf.d/01-system-paths.conf.in
++++ b/conf.d/01-system-paths.conf.in
+@@ -75,3 +75,8 @@ ZM_PATH_SHUTDOWN="@ZM_PATH_SHUTDOWN@"
+ 
+ # Path to FFmpeg binary
+ ZM_PATH_FFMPEG="@FFMPEG_EXECUTABLE@"
++
++# Path to the neolink binary, for Reolink cameras that only speak Baichuan
++# (TCP port 9000, no RTSP or ONVIF). With it set, ZoneMinder runs a neolink for
++# each monitor whose Source Path is neolink://host. Empty: not used.
++ZM_PATH_NEOLINK=
+diff --git a/docs/userguide/definemonitor/definemonitor_source.rst b/docs/userguide/definemonitor/definemonitor_source.rst
+index 9994694bc..cbe8a87fb 100644
+--- a/docs/userguide/definemonitor/definemonitor_source.rst
++++ b/docs/userguide/definemonitor/definemonitor_source.rst
+@@ -92,6 +92,38 @@ Listed below are the parameters unique to FFmpeg Source. Please also see :ref:`c
+ 
+     Limited GPU support. Note that GPU support has not yet been fully implemented in ZoneMinder. Use at your own risk with expectation that functionality may change in the future.
+ 
++Reolink cameras that only speak Baichuan
++""""""""""""""""""""""""""""""""""""""""
++
++Some Reolink cameras, the ones sold with an NVR kit among them, have no RTSP, ONVIF or HTTP service. They only speak Reolink's own Baichuan protocol on TCP port 9000. ZoneMinder reads these through `neolink <https://github.com/QuantumEntangledAndy/neolink>`__, a separate program that logs in to the camera and serves its video as RTSP. ZoneMinder starts and stops neolink itself, one for each such monitor.
++
++Setup, once per server:
++
++#. Install neolink and the GStreamer plugins it needs (base, good, bad and the RTSP server library).
++#. Set ``ZM_PATH_NEOLINK`` to the neolink binary in a file under ``/etc/zm/conf.d/``, for example ``ZM_PATH_NEOLINK=/usr/bin/neolink``.
++#. Restart ZoneMinder.
++
++Then add a monitor with Source Type ``FFmpeg`` and:
++
++- **Source Path**: ``neolink://camera`` where camera is the host name or address of the camera itself (ZoneMinder runs neolink; there is no neolink server to point at). The full form is ``neolink://host[:port][/main|/sub|/extern][?channel=N]``. The port defaults to 9000, the stream to ``main`` and the channel to 0. A camera attached to a Reolink NVR is reached at the NVR's address with its channel number.
++- **Username** and **Password**: the camera's own login. ZoneMinder writes them into neolink's configuration, which only the web server user can read. They are not placed in a URL.
++- **Secondary Path**: optionally the camera's other stream, for example ``neolink://camera/sub`` when the Source Path is the main stream. Both come from the same neolink.
++
++The stream is chosen in the path; there is no separate setting for it. ``/main`` is the full resolution stream, ``/sub`` the low resolution one. Set the monitor's width and height to match the stream.
++
++Each neolink listens on the loopback address only, on ``ZM_NEOLINK_PORT`` (default 8654) plus the monitor's Id. ZoneMinder restarts it when the monitor is changed, when it exits, when it loses the camera and when the capture process cannot open its stream for 90 seconds. Its messages are in the ZoneMinder log under the ``zmneolink`` component.
++
++Without ``ZM_PATH_NEOLINK`` the feature is off: no neolink is started, nothing listens on those ports, and a monitor with a ``neolink://`` path does not capture and logs that neolink is needed.
++
++Limits:
++
++- Video and audio only. PTZ, motion events and two-way audio are not carried.
++- neolink 0.6.3 and its master branch up to January 2025 fail to play some sub streams (the client gets ``503 Service Unavailable``). Use ``/main``, or a neolink build with that fixed.
++- On a multi-server installation, neolink runs on the server the monitor is assigned to.
++- go2rtc, RTSP2Web and Janus are given the loopback address, so they reach these monitors only when they run on the same host as ZoneMinder. Each is one more client of that monitor's neolink.
++- The monitor's Username and Password are the camera's Baichuan login. A Secondary Path that is not ``neolink://`` gets no credentials from them; put its login in that path.
++
++
+ Source Tab for Remote
+ ^^^^^^^^^^^^^^^^^^^^^
+ 
+diff --git a/scripts/CMakeLists.txt b/scripts/CMakeLists.txt
+index 4fa99eddd..8df40fce9 100644
+--- a/scripts/CMakeLists.txt
++++ b/scripts/CMakeLists.txt
+@@ -18,6 +18,7 @@ configure_file(zmupdate.pl.in "${CMAKE_CURRENT_BINARY_DIR}/zmupdate.pl" @ONLY)
+ configure_file(zmvideo.pl.in "${CMAKE_CURRENT_BINARY_DIR}/zmvideo.pl" @ONLY)
+ configure_file(zmwatch.pl.in "${CMAKE_CURRENT_BINARY_DIR}/zmwatch.pl" @ONLY)
+ configure_file(zmstats.pl.in "${CMAKE_CURRENT_BINARY_DIR}/zmstats.pl" @ONLY)
++configure_file(zmneolink.pl.in "${CMAKE_CURRENT_BINARY_DIR}/zmneolink.pl" @ONLY)
+ configure_file(zmcamtool.pl.in "${CMAKE_CURRENT_BINARY_DIR}/zmcamtool.pl" @ONLY)
+ configure_file(zmeventtool.pl.in "${CMAKE_CURRENT_BINARY_DIR}/zmeventtool.pl" @ONLY)
+ configure_file(zmsystemctl.pl.in "${CMAKE_CURRENT_BINARY_DIR}/zmsystemctl.pl" @ONLY)
+@@ -58,6 +59,7 @@ install(FILES
+   "${CMAKE_CURRENT_BINARY_DIR}/zmeventtool.pl"
+   "${CMAKE_CURRENT_BINARY_DIR}/zmtelemetry.pl"
+   "${CMAKE_CURRENT_BINARY_DIR}/zmstats.pl"
++  "${CMAKE_CURRENT_BINARY_DIR}/zmneolink.pl"
+   DESTINATION "${CMAKE_INSTALL_FULL_BINDIR}" PERMISSIONS OWNER_WRITE OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+ if(NOT ZM_NO_X10)
+   install(FILES "${CMAKE_CURRENT_BINARY_DIR}/zmx10.pl" DESTINATION "${CMAKE_INSTALL_FULL_BINDIR}" PERMISSIONS OWNER_WRITE OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+diff --git a/scripts/ZoneMinder/lib/ZoneMinder/ConfigData.pm.in b/scripts/ZoneMinder/lib/ZoneMinder/ConfigData.pm.in
+index f8bbf6915..c55553042 100644
+--- a/scripts/ZoneMinder/lib/ZoneMinder/ConfigData.pm.in
++++ b/scripts/ZoneMinder/lib/ZoneMinder/ConfigData.pm.in
+@@ -1088,6 +1088,21 @@ our @options = (
+     type  =>  $types{integer},
+     category  => 'network',
+   },
++  {
++    name        =>  'ZM_NEOLINK_PORT',
++    default     =>  '8654',
++    description =>  'First port neolink serves Baichuan cameras on, on this server only',
++    help        =>  q`
++      Some Reolink cameras have no RTSP or ONVIF and speak only the
++      vendor's Baichuan protocol on TCP port 9000. A monitor with a
++      Source Path of neolink://host is read through neolink, which
++      ZoneMinder runs itself, one for each such monitor, when
++      ZM_PATH_NEOLINK is set. Each serves its camera as RTSP on
++      127.0.0.1, at this port plus the monitor's Id. Change it only
++      if something else on the server uses ports in that range.`,
++    type  =>  $types{integer},
++    category  => 'network',
++  },
+   {
+     name        => 'ZM_MIN_RTP_PORT',
+     default     => '40200',
+@@ -1155,6 +1170,25 @@ our @options = (
+     category    => 'images',
+     system      => 1,
+   },
++  {
++    name        => 'ZM_PATH_NEOLINK',
++    default     => '',
++    description => 'Path to (optional) neolink, for Reolink cameras that only speak Baichuan',
++    help        => 'Some Reolink cameras have no RTSP or ONVIF and speak only the
++      vendor\'s Baichuan protocol on TCP port 9000. With the path to an
++      installed neolink (https://github.com/QuantumEntangledAndy/neolink)
++      here, ZoneMinder runs one for every monitor whose Source Path is
++      neolink://host[:port][/main|/sub|/extern][?channel=N], writes its
++      configuration from the monitor and restarts it when it stops
++      serving the camera. Leave it empty if you have no such camera.~~
++~~
++      Please note this cannot be edited through the Web UI or API.~~
++      It can only be changed through .conf files in @ZM_CONFIG_SUBDIR@~~
++    ',
++    type        => $types{abs_path},
++    category    => 'images',
++    system      => 1,
++  },
+   {
+     name        => 'ZM_FFMPEG_INPUT_OPTIONS',
+     default     => '',
+diff --git a/scripts/ZoneMinder/lib/ZoneMinder/Neolink.pm b/scripts/ZoneMinder/lib/ZoneMinder/Neolink.pm
+new file mode 100644
+index 000000000..eb8ccdc31
+--- /dev/null
++++ b/scripts/ZoneMinder/lib/ZoneMinder/Neolink.pm
+@@ -0,0 +1,220 @@
++# ==========================================================================
++#
++# ZoneMinder Neolink Module
++# Copyright (C) 2026 ZoneMinder Inc
++#
++# This program is free software; you can redistribute it and/or
++# modify it under the terms of the GNU General Public License
++# as published by the Free Software Foundation; either version 2
++# of the License, or (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program; if not, write to the Free Software
++# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++#
++# ==========================================================================
++#
++# The configuration zmneolink.pl gives each monitor's neolink, built from a
++# monitor whose Source Path is
++#
++#   neolink://[user[:pass]@]host[:port][/main|/sub|/extern][?channel=N]
++#
++# Nothing here touches the database or the configuration, so the tests can
++# load it by itself. parse_neolink_url() and camera_name() must agree with
++# NeolinkHelperUrl() in src/zm_utils.cpp: zmc asks neolink for the camera by
++# the name written here.
++#
++package ZoneMinder::Neolink;
++
++use 5.006;
++use strict;
++use warnings;
++
++require Exporter;
++our @ISA = qw(Exporter);
++our @EXPORT_OK = qw(is_neolink_url parse_neolink_url camera_name toml_string build_config monitor_port);
++
++sub is_neolink_url {
++  my $url = shift;
++  return (defined($url) and $url =~ m{^neolink://}i) ? 1 : 0;
++}
++
++sub uri_decode {
++  my $text = shift;
++  $text =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
++  return $text;
++}
++
++# { host, port, channel, stream, user, pass } or undef. user and pass are
++# undef when the url has no userinfo; they are percent-decoded.
++sub parse_neolink_url {
++  my $url = shift;
++  return undef if !is_neolink_url($url);
++  my $rest = substr($url, length('neolink://'));
++  $rest =~ s/#.*$//s;
++
++  my ($authority, $path, $query) = $rest =~ m{^([^/?]*)(/[^?]*)?(?:\?(.*))?$}s;
++  return undef if !defined($authority);
++
++  my ($user, $pass);
++  if ($authority =~ /^(.*)\@([^\@]*)$/s) {
++    my $userinfo = $1;
++    $authority = $2;
++    ($user, $pass) = split(/:/, $userinfo, 2);
++    $user = uri_decode($user) if defined($user);
++    $pass = uri_decode($pass) if defined($pass);
++  }
++
++  my ($host, $port);
++  if ($authority =~ /^\[([^\]]*)\](?::(.+))?$/s) {
++    ($host, $port) = ($1, $2);
++  } elsif ($authority =~ /^([^:]*)(?::(.+))?$/s and $authority !~ /:$/) {
++    ($host, $port) = ($1, $2);
++  } else {
++    return undef;
++  }
++  return undef if !defined($host) or $host eq '' or $host !~ /^[A-Za-z0-9.:-]+$/;
++  if (defined($port)) {
++    return undef if $port !~ /^[0-9]{1,5}$/ or $port < 1 or $port > 65535;
++    $port += 0;
++  } else {
++    $port = 9000;
++  }
++
++  my $stream;
++  if (!defined($path) or $path eq '/' or $path eq '/main') {
++    $stream = 'main';
++  } elsif ($path eq '/sub') {
++    $stream = 'sub';
++  } elsif ($path eq '/extern') {
++    $stream = 'extern';
++  } else {
++    return undef;
++  }
++
++  my $channel = 0;
++  if (defined($query) and $query ne '') {
++    return undef if $query !~ /^channel=([0-9]{1,5})$/ or $1 > 255;
++    $channel = $1 + 0;
++  }
++
++  return {
++    host    => $host,
++    port    => $port,
++    channel => $channel,
++    stream  => $stream,
++    user    => $user,
++    pass    => $pass,
++  };
++}
++
++# The camera's name in neolink's configuration and in the RTSP path.
++sub camera_name {
++  my $source = shift;
++  my $host = lc($$source{host});
++  $host =~ tr/:/_/;
++  return $host.'_'.$$source{port}.'_'.$$source{channel};
++}
++
++# Each monitor has its own neolink, on ZM_NEOLINK_PORT plus the monitor's Id
++# (zm_monitor.cpp adds them the same way). undef when that is not a port.
++sub monitor_port {
++  my ($base, $id) = @_;
++  return undef if !defined($base) or !defined($id) or $base !~ /^[0-9]{1,5}$/ or $id !~ /^[0-9]{1,9}$/;
++  return undef if $base < 1 or $id < 1 or $base + $id > 65535;
++  return $base + $id;
++}
++
++# A TOML basic string. Bytes above 0x7f are kept as they are (UTF-8 from the
++# database stays UTF-8).
++sub toml_string {
++  my $text = shift;
++  $text = '' if !defined($text);
++  $text =~ s/\\/\\\\/g;
++  $text =~ s/"/\\"/g;
++  $text =~ s/([\x00-\x1f\x7f])/sprintf('\\u%04X', ord($1))/ge;
++  return '"'.$text.'"';
++}
++
++# build_config($rtsp_port, \@monitors) with each monitor a hash of Id, Path,
++# SecondPath, User and Pass. Returns the configuration text (undef when no
++# monitor needs neolink), the cameras as { name => [monitor ids] } and a list
++# of messages about paths that were left out.
++#
++# Credentials in the url win over the monitor's Username and Password; the
++# first monitor to name a camera decides them. An empty password is left out:
++# that is how a camera that has not been set up yet logs in.
++sub build_config {
++  my ($rtsp_port, $monitors) = @_;
++  my (@order, %cameras, %ids, @problems);
++
++  foreach my $monitor (@$monitors) {
++    foreach my $field (qw(Path SecondPath)) {
++      my $url = $$monitor{$field};
++      next if !is_neolink_url($url);
++      my $source = parse_neolink_url($url);
++      if (!$source) {
++        push @problems, "Monitor $$monitor{Id}: $field is not a valid neolink:// path";
++        next;
++      }
++      my $name = camera_name($source);
++      push @{$ids{$name}}, $$monitor{Id} if !grep { $_ == $$monitor{Id} } @{$ids{$name} || []};
++      next if $cameras{$name};
++      my $user = defined($$source{user}) ? $$source{user} : $$monitor{User};
++      my $pass = defined($$source{user}) ? $$source{pass} : $$monitor{Pass};
++      $user = 'admin' if !defined($user) or $user eq '';
++      my $address = ($$source{host} =~ /:/ ? '['.$$source{host}.']' : $$source{host}).':'.$$source{port};
++      $cameras{$name} = {
++        user    => $user,
++        pass    => $pass,
++        address => $address,
++        channel => $$source{channel},
++      };
++      push @order, $name;
++    }
++  }
++  return (undef, {}, \@problems) if !@order;
++
++  # Loopback only: the streams have no authentication of their own.
++  my $text = "bind = \"127.0.0.1\"\nbind_port = ".int($rtsp_port)."\n";
++  foreach my $name (@order) {
++    my $camera = $cameras{$name};
++    $text .= "\n[[cameras]]\n";
++    $text .= 'name = '.toml_string($name)."\n";
++    $text .= 'username = '.toml_string($$camera{user})."\n";
++    $text .= 'password = '.toml_string($$camera{pass})."\n" if defined($$camera{pass}) and $$camera{pass} ne '';
++    $text .= 'address = '.toml_string($$camera{address})."\n";
++    $text .= 'channel_id = '.$$camera{channel}."\n";
++    # neolink otherwise registers with Google's push service every few seconds,
++    # drops the camera when nobody is watching, and answers with a test picture
++    # under the camera's name until the camera's stream is there, which zmc
++    # would record as if it came from the camera.
++    $text .= "push_notifications = false\n";
++    $text .= "idle_disconnect = false\n";
++    $text .= "use_splash = false\n";
++  }
++  return ($text, \%ids, \@problems);
++}
++
++1;
++__END__
++
++=head1 NAME
++
++ZoneMinder::Neolink - neolink configuration for neolink:// monitors
++
++=head1 SYNOPSIS
++
++  use ZoneMinder::Neolink qw(build_config);
++  my ($text, $cameras, $problems) = build_config(8654, \@monitors);
++
++=head1 DESCRIPTION
++
++See the comments at the top of this file and zmneolink.pl.
++
++=cut
+diff --git a/scripts/zmdc.pl.in b/scripts/zmdc.pl.in
+index 08de54cca..ac0a130ec 100644
+--- a/scripts/zmdc.pl.in
++++ b/scripts/zmdc.pl.in
+@@ -103,7 +103,8 @@ my @daemons = (
+     'zmcontrol.pl',
+     'zm_rtsp_server',
+     'zmtelemetry.pl',
+-    'zmalarm-server.py'
++    'zmalarm-server.py',
++    'zmneolink.pl'
+     );
+ 
+ if ( $Config{ZM_OPT_USE_EVENTNOTIFICATION} ) {
+diff --git a/scripts/zmneolink.pl.in b/scripts/zmneolink.pl.in
+new file mode 100644
+index 000000000..22bc5081e
+--- /dev/null
++++ b/scripts/zmneolink.pl.in
+@@ -0,0 +1,465 @@
++#!@PERL_EXECUTABLE@ -wT
++#
++# ==========================================================================
++#
++# ZoneMinder Neolink Supervisor Script
++# Copyright (C) 2026 ZoneMinder Inc
++#
++# This program is free software; you can redistribute it and/or
++# modify it under the terms of the GNU General Public License
++# as published by the Free Software Foundation; either version 2
++# of the License, or (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program; if not, write to the Free Software
++# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++#
++# ==========================================================================
++
++=head1 NAME
++
++zmneolink.pl - Run a neolink for each monitor with a neolink:// Source Path
++
++=head1 SYNOPSIS
++
++ zmneolink.pl
++
++=head1 DESCRIPTION
++
++Some Reolink cameras have no RTSP or ONVIF and speak only the vendor's
++Baichuan protocol on TCP port 9000. neolink logs in to such a camera and
++serves it as RTSP. This script, started by zmpkg.pl when ZM_PATH_NEOLINK is
++set, runs one neolink for each monitor of this server whose Source Path or
++Secondary Path is neolink://host[:port][/main|/sub|/extern][?channel=N],
++the way each monitor has its own zmc: a camera that is away, or a monitor
++being edited, does not interrupt the others.
++
++For each such monitor it
++
++ - writes neolink's configuration from the monitor (the camera's Username
++   and Password come from the monitor), readable by this user only;
++ - starts neolink on 127.0.0.1, port ZM_NEOLINK_PORT plus the monitor's Id,
++   and restarts it when the monitor changes, when it exits, when it loses
++   the camera, and when zmc cannot open its stream for 90 seconds;
++ - stops it when the monitor no longer needs it.
++
++zmc opens the camera at rtsp://127.0.0.1:<that port>/<camera>/<stream>Stream.
++
++=cut
++use strict;
++use warnings;
++use bytes;
++
++# ==========================================================================
++#
++# These are the elements you can edit to suit your installation
++#
++# ==========================================================================
++
++use constant POLL_INTERVAL => 10;    # Seconds between looks at the monitors
++use constant LOST_RESTART => 60;     # Restart neolink when a camera has been lost this long
++use constant STALL_RESTART => 90;    # ... or zmc has had no stream this long
++use constant STALL_MAX => 900;       # ... doubling up to this while it does not help
++use constant LOGIN_RETRY => 300;     # ... or this long after a refused login: cameras lock out repeated failures
++use constant RESPAWN_MIN => 5;       # First wait before starting neolink again after it exited
++use constant RESPAWN_MAX => 60;      # ... doubling up to this
++use constant STOP_TIMEOUT => 5;      # Seconds neolink gets to exit on TERM before KILL
++
++# ==========================================================================
++#
++# Don't change anything below here
++#
++# ==========================================================================
++
++@EXTRA_PERL_LIB@
++use ZoneMinder;
++use ZoneMinder::Neolink qw(build_config monitor_port);
++use Fcntl qw(O_WRONLY O_CREAT O_TRUNC O_NONBLOCK F_GETFL F_SETFL);
++use POSIX qw(:sys_wait_h);
++use autouse 'Pod::Usage'=>qw(pod2usage);
++
++$| = 1;
++
++$ENV{PATH}  = '@ZM_SCRIPT_PATH@';
++$ENV{SHELL} = '/bin/sh' if exists $ENV{SHELL};
++delete @ENV{qw(IFS CDPATH ENV BASH_ENV)};
++
++if (@ARGV) {
++  pod2usage(-exitstatus => (($ARGV[0] eq '-h' or $ARGV[0] eq '--help') ? 0 : 1));
++}
++
++logInit();
++logSetSignal();
++
++my $zm_terminate = 0;
++sub TermHandler {
++  $zm_terminate = 1;
++}
++$SIG{TERM} = \&TermHandler;
++$SIG{INT} = \&TermHandler;
++
++# The program is run as it is named, without a shell.
++my ($neolink) = (defined($Config{ZM_PATH_NEOLINK}) ? $Config{ZM_PATH_NEOLINK} : '') =~ m{^(/[\w.+/-]+)$};
++if (!$neolink or !-x $neolink) {
++  Error('ZM_PATH_NEOLINK is not the path of an executable neolink: not started');
++  exit(1);
++}
++my ($base_port) = (defined($Config{ZM_NEOLINK_PORT}) ? $Config{ZM_NEOLINK_PORT} : '') =~ /^([0-9]{1,5})$/;
++if (!$base_port or $base_port > 65535) {
++  Error('ZM_NEOLINK_PORT is not a port: not started');
++  exit(1);
++}
++my ($socks) = $Config{ZM_PATH_SOCKS} =~ m{^(/[\w.+/-]+)$};
++if (!$socks or !-d $socks) {
++  Error('ZM_PATH_SOCKS is not a directory: not started');
++  exit(1);
++}
++# One entry per monitor that has a neolink, or is waiting to start one again:
++#   pid, output, buffer   neolink and its stdout and stderr
++#   config                the text it was started with
++#   file                  where that text is
++#   cameras               camera name => 1, as neolink names them in its messages
++#   lost                  camera name => when its connection was lost
++#   hold_until            no start before this time
++#   respawn_wait          seconds to wait after the next exit
++#   secrets               the monitor's passwords, never logged
++#   primary               the monitor's Source Path is the neolink:// one
++#   started               when neolink was last started
++#   stalled_since         since when zmc has no stream
++#   stall_wait            seconds of that before neolink is restarted
++my %neolinks;
++my %reported;           # monitor id => the problem last reported for it
++
++Info("Neolink supervisor starting, $neolink on 127.0.0.1 from port $base_port");
++
++while (!$zm_terminate) {
++  my $wanted = wanted_configs();
++  # When the database could not be read, keep what runs.
++  if ($wanted) {
++    foreach my $id (sort { $a <=> $b } keys %neolinks) {
++      next if $$wanted{$id};
++      Info("Monitor $id no longer has a neolink:// path, stopping its neolink");
++      stop_neolink($id);
++      unlink($neolinks{$id}{file});
++      delete $neolinks{$id};
++    }
++    foreach my $id (sort { $a <=> $b } keys %$wanted) {
++      my $want = $$wanted{$id};
++      my $have = $neolinks{$id};
++      if (!$have or $$have{config} ne $$want{config}) {
++        Info(($have ? "Monitor $id changed, restarting" : "Monitor $id: starting")
++          .' neolink for '.join(', ', sort keys %{$$want{cameras}})." on port $$want{port}");
++        stop_neolink($id) if $have;
++        $neolinks{$id} = {
++          %$want,
++          pid => 0, output => undef, buffer => '', lost => {},
++          hold_until => 0, respawn_wait => RESPAWN_MIN,
++          started => 0, stalled_since => 0, stall_wait => STALL_RESTART,
++          file => $socks.'/zmneolink-'.$id.'.toml',
++        };
++        start_neolink($id);
++      } elsif (!$$have{pid} and time() >= $$have{hold_until}) {
++        start_neolink($id);
++      } elsif ($$have{pid}) {
++        check_stalled($id, $$want{zmc});
++      }
++    }
++  }
++
++  my $until = time() + POLL_INTERVAL;
++  while (!$zm_terminate and time() < $until) {
++    read_output(1);
++    reap();
++    check_lost();
++  }
++}
++
++Info('Received TERM, stopping neolink');
++foreach my $id (keys %neolinks) {
++  stop_neolink($id);
++  unlink($neolinks{$id}{file});
++}
++exit(0);
++
++# ---------------------------------------------------------------------------
++
++# { monitor id => { config, cameras, port, secrets } } for this server's
++# monitors that need a neolink, or undef when the database could not be read.
++sub wanted_configs {
++  my $dbh = zmDbConnect();
++  return undef if !$dbh;
++  my $sql = 'SELECT `Id`, `Path`, `SecondPath`, `User`, `Pass`,
++    (SELECT COUNT(*) FROM `Monitor_Status` WHERE `MonitorId`=`Monitors`.`Id`
++      AND `Status`=\'Connected\' AND `UpdatedOn` > NOW() - INTERVAL 60 SECOND) AS `Capturing`
++    FROM `Monitors`
++    WHERE `Deleted`=0 AND `Capturing`!=\'None\'
++    AND (`Path` LIKE \'neolink://%\' OR `SecondPath` LIKE \'neolink://%\')';
++  my @values;
++  if ($Config{ZM_SERVER_ID}) {
++    $sql .= ' AND `ServerId`=?';
++    push @values, $Config{ZM_SERVER_ID};
++  }
++  $sql .= ' ORDER BY `Id`';
++  my $monitors = $dbh->selectall_arrayref($sql, { Slice => {} }, @values);
++  if (!$monitors) {
++    Error('Unable to read the monitors: '.$dbh->errstr());
++    return undef;
++  }
++
++  my (%wanted, %problem);
++  foreach my $monitor (@$monitors) {
++    my ($id) = $$monitor{Id} =~ /^([0-9]+)$/;
++    next if !$id;
++    my $port = monitor_port($base_port, $id);
++    if (!$port) {
++      $problem{$id} = "Monitor $id: ZM_NEOLINK_PORT ($base_port) plus the monitor's Id is not a port";
++      next;
++    }
++    my ($text, $cameras, $problems) = build_config($port, [ $monitor ]);
++    $problem{$id} = join('; ', @$problems) if @$problems;
++    next if !defined($text);
++    $wanted{$id} = {
++      config  => $text,
++      cameras => { map { $_ => 1 } keys %$cameras },
++      port    => $port,
++      secrets => [ grep { defined($_) and length($_) >= 4 } $$monitor{Pass} ],
++      primary => ($$monitor{Path} =~ m{^neolink://}i ? 1 : 0),
++      zmc     => ($$monitor{Capturing} ? 1 : 0),
++    };
++  }
++  # Say each problem once, and again only after it changed.
++  foreach my $id (sort { $a <=> $b } keys %problem) {
++    next if defined($reported{$id}) and $reported{$id} eq $problem{$id};
++    Error($problem{$id});
++  }
++  %reported = %problem;
++  return \%wanted;
++}
++
++sub start_neolink {
++  my $id = shift;
++  my $n = $neolinks{$id};
++  my $temp = $$n{file}.'.new';
++  unlink($temp);
++  my $fh;
++  if (!sysopen($fh, $temp, O_WRONLY|O_CREAT|O_TRUNC, 0600)) {
++    Error("Can't write $temp: $!");
++    $$n{hold_until} = time() + $$n{respawn_wait};
++    return;
++  }
++  print $fh $$n{config};
++  if (!close($fh) or !rename($temp, $$n{file})) {
++    Error("Can't write $$n{file}: $!");
++    unlink($temp);
++    $$n{hold_until} = time() + $$n{respawn_wait};
++    return;
++  }
++
++  my $output;
++  my $pid = open($output, '-|');
++  if (!defined($pid)) {
++    Error("Can't fork for neolink: $!");
++    $$n{hold_until} = time() + $$n{respawn_wait};
++    return;
++  }
++  if (!$pid) {
++    # neolink, with its messages on the pipe
++    open(STDERR, '>&', \*STDOUT);
++    $SIG{TERM} = 'DEFAULT';
++    $SIG{INT} = 'DEFAULT';
++    exec { $neolink } $neolink, 'rtsp', '--config', $$n{file} or POSIX::_exit(127);
++  }
++  my $flags = fcntl($output, F_GETFL, 0);
++  fcntl($output, F_SETFL, $flags | O_NONBLOCK) if defined($flags);
++  $$n{pid} = $pid;
++  $$n{output} = $output;
++  $$n{buffer} = '';
++  $$n{lost} = {};
++  $$n{started} = time();
++  $$n{stalled_since} = 0;
++  Debug("Monitor $id: neolink started, pid $pid");
++}
++
++sub stop_neolink {
++  my $id = shift;
++  my $n = $neolinks{$id};
++  return if !$n or !$$n{pid};
++  kill('TERM', $$n{pid});
++  my $deadline = time() + STOP_TIMEOUT;
++  while (waitpid($$n{pid}, WNOHANG) == 0) {
++    if (time() >= $deadline) {
++      Warning("Monitor $id: neolink (pid $$n{pid}) did not exit on TERM, killing it");
++      kill('KILL', $$n{pid});
++      waitpid($$n{pid}, 0);
++      last;
++    }
++    select(undef, undef, undef, 0.1);
++  }
++  close($$n{output}) if $$n{output};
++  $$n{output} = undef;
++  $$n{pid} = 0;
++  $$n{lost} = {};
++}
++
++# A neolink exited by itself: start it again later, waiting longer each time.
++sub reap {
++  foreach my $id (keys %neolinks) {
++    my $n = $neolinks{$id};
++    next if !$$n{pid};
++    my $done = waitpid($$n{pid}, WNOHANG);
++    next if $done != $$n{pid};
++    my $status = $?;
++    read_from($id);
++    close($$n{output}) if $$n{output};
++    $$n{output} = undef;
++    $$n{pid} = 0;
++    $$n{lost} = {};
++    next if $zm_terminate;
++    my $wait = $$n{respawn_wait};
++    $$n{hold_until} = time() + $wait if $$n{hold_until} < time() + $wait;
++    Warning("Monitor $id: neolink exited ("
++      .(($status & 127) ? 'signal '.($status & 127) : 'status '.($status >> 8))
++      ."), starting it again in $wait seconds");
++    $$n{respawn_wait} = $wait * 2 > RESPAWN_MAX ? RESPAWN_MAX : $wait * 2;
++  }
++}
++
++# neolink can stop serving a stream without exiting or reporting a lost
++# camera. zmc then fails to open it, stops refreshing its Monitor_Status row
++# and zmstats.pl removes the row after a minute. Seen from zmc's side so that
++# no extra RTSP client is put on neolink. A zmc that is down for another
++# reason looks the same, so each restart that did not help doubles the wait.
++sub check_stalled {
++  my ($id, $capturing) = @_;
++  my $n = $neolinks{$id};
++  return if !$$n{primary};
++  my $now = time();
++  if ($capturing) {
++    $$n{stalled_since} = 0;
++    $$n{stall_wait} = STALL_RESTART;
++    return;
++  }
++  # A lost camera has its own, shorter, restart.
++  if (%{$$n{lost}}) {
++    $$n{stalled_since} = 0;
++    return;
++  }
++  $$n{stalled_since} = $now if !$$n{stalled_since};
++  my $since = $$n{stalled_since} > $$n{started} ? $$n{stalled_since} : $$n{started};
++  return if $now - $since < $$n{stall_wait};
++  my $wait = $$n{stall_wait};
++  Warning("Monitor $id: zmc has had no stream for $wait seconds while neolink reports the camera connected, restarting neolink");
++  stop_neolink($id);
++  start_neolink($id);
++  $$n{stall_wait} = $wait * 2 > STALL_MAX ? STALL_MAX : $wait * 2;
++}
++
++# After a camera drops the connection, neolink (0.6.3) retries for some
++# seconds and then stops, answering RTSP requests with 400 from then on.
++sub check_lost {
++  my $now = time();
++  foreach my $id (keys %neolinks) {
++    my $n = $neolinks{$id};
++    next if !$$n{pid};
++    foreach my $camera (sort keys %{$$n{lost}}) {
++      next if $now - $$n{lost}{$camera} < LOST_RESTART;
++      Warning("Monitor $id: neolink has not had camera $camera back, restarting it");
++      stop_neolink($id);
++      start_neolink($id);
++      last;
++    }
++  }
++}
++
++sub read_output {
++  my $timeout = shift;
++  my $rin = '';
++  my %by_fileno;
++  foreach my $id (keys %neolinks) {
++    my $output = $neolinks{$id}{output};
++    next if !$output;
++    vec($rin, fileno($output), 1) = 1;
++    $by_fileno{fileno($output)} = $id;
++  }
++  if (!%by_fileno) {
++    select(undef, undef, undef, $timeout) if $timeout;
++    return;
++  }
++  my $ready = select(my $rout = $rin, undef, undef, $timeout);
++  return if !$ready or $ready < 0;
++  foreach my $fileno (keys %by_fileno) {
++    read_from($by_fileno{$fileno}) if vec($rout, $fileno, 1);
++  }
++}
++
++sub read_from {
++  my $id = shift;
++  my $n = $neolinks{$id};
++  return if !$n or !$$n{output};
++  while (1) {
++    my $got = sysread($$n{output}, my $chunk, 8192);
++    last if !$got;
++    $$n{buffer} .= $chunk;
++    last if $got < 8192;
++  }
++  while ($$n{buffer} =~ s/^([^\n]*)\n//) {
++    neolink_line($id, $1);
++  }
++  # A line that never ends must not grow without limit.
++  $$n{buffer} = substr($$n{buffer}, -4096) if length($$n{buffer}) > 65536;
++}
++
++# [2026-12-06T21:33:43Z INFO  neolink::utils] 192.168.1.60_9000_0: Connected and logged in
++sub neolink_line {
++  my ($id, $line) = @_;
++  my $n = $neolinks{$id};
++  $line =~ s/\r$//;
++  return if $line =~ /^\s*$/;
++  foreach my $secret (@{$$n{secrets}}) {
++    $line =~ s/\Q$secret\E/***/g;
++  }
++  my $who = "Monitor $id neolink";
++  my ($level, $message) = $line =~ /^\[\S+\s+(\w+)\s+[^\]]*\]\s*(.*)$/;
++  if (!defined($level)) {
++    Debug("$who: $line");
++    return;
++  }
++  my ($camera) = $message =~ /^(\S+): /;
++  $camera = undef if defined($camera) and !$$n{cameras}{$camera};
++  if ($camera and $message =~ /: Connected and logged in/) {
++    delete $$n{lost}{$camera};
++    $$n{respawn_wait} = RESPAWN_MIN;
++    Info("$who: $message");
++  } elsif ($camera and $message =~ /: Connection Lost/) {
++    if (!exists $$n{lost}{$camera}) {
++      $$n{lost}{$camera} = time();
++      Warning("$who: $message");
++    } else {
++      Debug("$who: $message");
++    }
++  } elsif ($camera and $message =~ /: Login credentials were not accepted/) {
++    # Not before LOGIN_RETRY: a camera locks the account after repeated failures.
++    $$n{lost}{$camera} = time() + LOGIN_RETRY - LOST_RESTART;
++    Error("$who: the camera refused the monitor's Username and Password; trying again in "
++      .LOGIN_RETRY.' seconds, or when the monitor is changed');
++  } elsif ($level eq 'ERROR') {
++    Error("$who: $message");
++  } elsif ($level eq 'WARN') {
++    # Flow-control chatter while a client is slow or has just left.
++    if ($message =~ /^(?:Reaching limit of channel|Remaining: \d+ of \d+ message space)/) {
++      Debug("$who: $message");
++    } else {
++      Warning("$who: $message");
++    }
++  } else {
++    Debug("$who: $message");
++  }
++}
++
++1;
++__END__
+diff --git a/scripts/zmpkg.pl.in b/scripts/zmpkg.pl.in
+index 4a0bd33f7..51ed912b9 100644
+--- a/scripts/zmpkg.pl.in
++++ b/scripts/zmpkg.pl.in
+@@ -271,6 +271,14 @@ if ( $command =~ /^(?:start|restart)$/ ) {
+     if ( $Config{ZM_MIN_RTSP_PORT} ) {
+       runCommand('zmdc.pl start zm_rtsp_server');
+     }
++    # neolink serves Reolink cameras that only speak Baichuan (neolink:// paths)
++    if ( $Config{ZM_PATH_NEOLINK} ) {
++      if ( -x $Config{ZM_PATH_NEOLINK} ) {
++        runCommand('zmdc.pl start zmneolink.pl');
++      } else {
++        Error("ZM_PATH_NEOLINK ($Config{ZM_PATH_NEOLINK}) is not an executable file: neolink:// monitors will not capture");
++      }
++    }
+     # run and pass parameters to AlarmServer.py
+     if ($Config{ZM_OPT_USE_ALARMSERVER} ) {
+        my $cmd='zmdc.pl start zmalarm-server.py '. $Config{ZM_OPT_ALS_PORT};
+diff --git a/src/zm_config.cpp b/src/zm_config.cpp
+index 5c31d5b65..af9616c05 100644
+--- a/src/zm_config.cpp
++++ b/src/zm_config.cpp
+@@ -258,6 +258,8 @@ void process_configfile(char const *configFile) {
+       staticConfig.PATH_MAP = std::string(val_ptr);
+     else if ( strcasecmp(name_ptr, "ZM_PATH_SOCKS") == 0 )
+       staticConfig.PATH_SOCKS = std::string(val_ptr);
++    else if ( strcasecmp(name_ptr, "ZM_PATH_NEOLINK") == 0 )
++      staticConfig.PATH_NEOLINK = std::string(val_ptr);
+     else if ( strcasecmp(name_ptr, "ZM_PATH_LOGS") == 0 )
+       staticConfig.PATH_LOGS = std::string(val_ptr);
+     else if ( strcasecmp(name_ptr, "ZM_PATH_SWAP") == 0 )
+diff --git a/src/zm_config.h b/src/zm_config.h
+index 8dea58d4c..489e729dd 100644
+--- a/src/zm_config.h
++++ b/src/zm_config.h
+@@ -66,6 +66,7 @@ struct StaticConfig {
+   std::string PATH_ZMS;
+   std::string PATH_MAP;
+   std::string PATH_SOCKS;
++  std::string PATH_NEOLINK;
+   std::string PATH_LOGS;
+   std::string PATH_SWAP;
+   std::string PATH_ARP;
+diff --git a/src/zm_monitor.cpp b/src/zm_monitor.cpp
+index 462af8d20..4d6ad5436 100644
+--- a/src/zm_monitor.cpp
++++ b/src/zm_monitor.cpp
+@@ -520,6 +520,37 @@ void Monitor::Load(MYSQL_ROW dbrow, bool load_zones=true, Purpose p = QUERY) {
+   col++;
+   second_path = dbrow[col] ? dbrow[col] : "";
+   col++;
++  // A Baichuan-only camera is read through neolink, which zmneolink.pl runs,
++  // one for each such monitor on ZM_NEOLINK_PORT plus the monitor's Id, and
++  // which serves it as RTSP on loopback. Everything that uses the path
++  // from here on (capture, the second path, go2rtc) gets that RTSP url; the
++  // camera's credentials stay with zmneolink.pl.
++  for (std::string *source : {&path, &second_path}) {
++    if (!IsNeolinkUrl(*source)) continue;
++    // Without neolink nothing listens on that port. The path is left as it
++    // is, which ffmpeg refuses as an unknown protocol: no connection is made.
++    if (staticConfig.PATH_NEOLINK.empty()) {
++      Error("Monitor %u: %s needs neolink, and ZM_PATH_NEOLINK is not set",
++            id, url_for_log(*source).c_str());
++      continue;
++    }
++    const std::string helper_url = NeolinkHelperUrl(
++        *source, (config.neolink_port > 0 and id <= 65535) ? config.neolink_port + static_cast<int>(id) : 0);
++    if (helper_url.empty()) {
++      Error("Monitor %u: %s is not a valid neolink:// path "
++            "(neolink://host[:port][/main|/sub|/extern][?channel=N]), "
++            "or ZM_NEOLINK_PORT plus the monitor's Id is not a port",
++            id, url_for_log(*source).c_str());
++      continue;
++    }
++    Debug(1, "Monitor %u: %s is read through neolink at %s", id, url_for_log(*source).c_str(), helper_url.c_str());
++    if (source == &path) {
++      method = "rtpRtsp";
++      user.clear();
++      pass.clear();
++    }
++    *source = helper_url;
++  }
+   camera_width = atoi(dbrow[col]);
+   col++;
+   camera_height = atoi(dbrow[col]);
+diff --git a/src/zm_utils.cpp b/src/zm_utils.cpp
+index cd72d1204..82235f0f9 100644
+--- a/src/zm_utils.cpp
++++ b/src/zm_utils.cpp
+@@ -563,6 +563,109 @@ std::string UrlWithCredentials(const std::string &url, const std::string &user,
+   return url.substr(0, scheme_end) + credentials + url.substr(scheme_end);
+ }
+ 
++namespace {
++const char kNeolinkScheme[] = "neolink://";
++const std::size_t kNeolinkSchemeLength = sizeof(kNeolinkScheme) - 1;
++
++// Digits only, no sign or space, at most max. -1 otherwise.
++long NeolinkNumber(const std::string &text, long max) {
++  if (text.empty() or text.size() > 5 or text.find_first_not_of("0123456789") != std::string::npos)
++    return -1;
++  const long value = std::stol(text);
++  return value <= max ? value : -1;
++}
++}  // namespace
++
++bool IsNeolinkUrl(const std::string &url) {
++  if (url.size() < kNeolinkSchemeLength) return false;
++  for (std::size_t i = 0; i < kNeolinkSchemeLength; i++) {
++    if (std::tolower(static_cast<unsigned char>(url[i])) != kNeolinkScheme[i]) return false;
++  }
++  return true;
++}
++
++std::string NeolinkHelperUrl(const std::string &url, int helper_port) {
++  if (!IsNeolinkUrl(url) or helper_port < 1 or helper_port > 65535) return "";
++
++  std::size_t start = kNeolinkSchemeLength;
++  const std::size_t at_at = userinfo_end(url);
++  if (at_at != std::string::npos) start = at_at + 1;
++  std::size_t authority_end = url.find_first_of("/?#", start);
++  if (authority_end == std::string::npos) authority_end = url.size();
++  const std::string authority = url.substr(start, authority_end - start);
++
++  std::string host;
++  std::string port_text;
++  if (!authority.empty() and authority[0] == '[') {
++    const std::size_t close = authority.find(']');
++    if (close == std::string::npos) return "";
++    host = authority.substr(1, close - 1);
++    if (close + 1 < authority.size()) {
++      if (authority[close + 1] != ':') return "";
++      port_text = authority.substr(close + 2);
++      if (port_text.empty()) return "";
++    }
++  } else {
++    const std::size_t colon = authority.find(':');
++    host = authority.substr(0, colon);
++    if (colon != std::string::npos) {
++      port_text = authority.substr(colon + 1);
++      if (port_text.empty()) return "";
++    }
++  }
++  if (host.empty()) return "";
++  long port = 9000;
++  if (!port_text.empty()) {
++    port = NeolinkNumber(port_text, 65535);
++    if (port < 1) return "";
++  }
++
++  // The host becomes part of the camera's name in neolink's config and of the
++  // RTSP path: letters, digits, '.' and '-' as they are, ':' (IPv6) as '_',
++  // anything else is refused.
++  std::string name;
++  for (const char c : host) {
++    const unsigned char u = static_cast<unsigned char>(c);
++    if (std::isalnum(u) or c == '.' or c == '-') {
++      name += static_cast<char>(std::tolower(u));
++    } else if (c == ':') {
++      name += '_';
++    } else {
++      return "";
++    }
++  }
++
++  std::size_t path_end = url.find_first_of("?#", authority_end);
++  if (path_end == std::string::npos) path_end = url.size();
++  const std::string path = url.substr(authority_end, path_end - authority_end);
++  std::string stream;
++  if (path.empty() or path == "/" or path == "/main") {
++    stream = "main";
++  } else if (path == "/sub") {
++    stream = "sub";
++  } else if (path == "/extern") {
++    stream = "extern";
++  } else {
++    return "";
++  }
++
++  long channel = 0;
++  if (path_end < url.size() and url[path_end] == '?') {
++    std::size_t query_end = url.find('#', path_end);
++    if (query_end == std::string::npos) query_end = url.size();
++    const std::string query = url.substr(path_end + 1, query_end - path_end - 1);
++    const std::string key = "channel=";
++    if (!query.empty()) {
++      if (query.compare(0, key.size(), key) != 0) return "";
++      channel = NeolinkNumber(query.substr(key.size()), 255);
++      if (channel < 0) return "";
++    }
++  }
++
++  return "rtsp://127.0.0.1:" + std::to_string(helper_port) + "/" + name + "_" + std::to_string(port)
++         + "_" + std::to_string(channel) + "/" + stream + "Stream";
++}
++
+ QueryString::QueryString(std::istream &input) {
+   while (!input.eof() && input.peek() > 0) {
+     //Should eat "param1="
+diff --git a/src/zm_utils.h b/src/zm_utils.h
+index d3646dc23..80f0965fe 100644
+--- a/src/zm_utils.h
++++ b/src/zm_utils.h
+@@ -204,6 +204,17 @@ std::string request_for_log(const std::string &request);
+ // authorization are replaced with "<not logged>".
+ std::string options_for_log(const std::string &options);
+ 
++// A monitor path for a Reolink camera that speaks only the vendor's Baichuan
++// protocol (TCP 9000) and has no RTSP or ONVIF:
++//   neolink://[user[:pass]@]host[:port][/main|/sub|/extern][?channel=N]
++// zmneolink.pl runs a neolink for each such monitor, which serves the camera
++// as RTSP on 127.0.0.1:helper_port (ZM_NEOLINK_PORT plus the monitor's Id).
++// NeolinkHelperUrl() gives that RTSP url,
++// or "" when url is not a valid neolink:// path or helper_port is not a port.
++// The camera name in it must match camera_name() in ZoneMinder::Neolink.
++bool IsNeolinkUrl(const std::string &url);
++std::string NeolinkHelperUrl(const std::string &url, int helper_port);
++
+ std::string UriEncode(const std::string &value);
+ // url with user:pass@ inserted after its scheme://, as stored (not encoded: a
+ // value already percent-encoded by the operator must reach the camera as is). A url without a scheme is taken to be RTSP. Any scheme is
+diff --git a/tests/perl/test_neolink_config.pl b/tests/perl/test_neolink_config.pl
+new file mode 100644
+index 000000000..4886e1adc
+--- /dev/null
++++ b/tests/perl/test_neolink_config.pl
+@@ -0,0 +1,95 @@
++#!/usr/bin/perl
++# ZoneMinder::Neolink turns monitors with a neolink:// Source Path into the
++# configuration zmneolink.pl gives neolink. The camera name must be the one
++# NeolinkHelperUrl() (src/zm_utils.cpp, tests/zm_utils.cpp) puts in the RTSP
++# url zmc opens, and what reaches the file must be quoted: a password is
++# whatever the camera's owner typed.
++use strict;
++use warnings;
++use FindBin;
++use lib "$FindBin::Bin/../../scripts/ZoneMinder/lib";
++use ZoneMinder::Neolink qw(is_neolink_url parse_neolink_url camera_name toml_string build_config monitor_port);
++
++my $failures = 0;
++sub check { my ($n, $ok) = @_; print(($ok ? 'ok' : 'FAIL')." - $n\n"); $failures++ if !$ok; }
++sub name_of { my $s = parse_neolink_url(shift); return $s ? camera_name($s).'/'.$$s{stream} : ''; }
++
++check('neolink:// is recognised, any case', is_neolink_url('neolink://cam') && is_neolink_url('NEOLINK://cam'));
++check('rtsp:// and undef are not', !is_neolink_url('rtsp://cam/neolink://x') && !is_neolink_url(undef));
++
++# The same vectors as tests/zm_utils.cpp.
++foreach my $case (
++  ['neolink://192.168.1.60',                  '192.168.1.60_9000_0/main'],
++  ['neolink://192.168.1.60/',                 '192.168.1.60_9000_0/main'],
++  ['neolink://192.168.1.60/main',             '192.168.1.60_9000_0/main'],
++  ['neolink://192.168.1.60:9001/sub',         '192.168.1.60_9001_0/sub'],
++  ['neolink://nvr.example.com/extern?channel=3', 'nvr.example.com_9000_3/extern'],
++  ['Neolink://Cam-1.LAN?channel=0',           'cam-1.lan_9000_0/main'],
++  ['neolink://[fd00::5]:9000/sub',            'fd00__5_9000_0/sub'],
++  ['neolink://[fd00::5]',                     'fd00__5_9000_0/main'],
++  ['neolink://admin:secret@192.168.1.60/sub', '192.168.1.60_9000_0/sub'],
++  ['neolink://admin:p@ss@192.168.1.60',       '192.168.1.60_9000_0/main'],
++  ['neolink://admin@cam',                     'cam_9000_0/main'],
++) {
++  check("$$case[0] is camera $$case[1]", name_of($$case[0]) eq $$case[1]);
++}
++foreach my $url (
++  'rtsp://192.168.1.60/main', 'neolink://', 'neolink://cam:0', 'neolink://cam:', 'neolink://cam:70000',
++  'neolink://cam:90a0', 'neolink://cam/other', 'neolink://cam/main/extra', 'neolink://cam?channel=256',
++  'neolink://cam?channel=-1', 'neolink://cam?channel=1&x=2', 'neolink://cam?stream=sub',
++  'neolink://ca"m', 'neolink://ca m', 'neolink://ca_m', 'neolink://[fd00::5', 'neolink://[fd00::5]9000',
++) {
++  check("$url is refused", !defined(parse_neolink_url($url)));
++}
++
++my $s = parse_neolink_url('neolink://ad%40min:p%3Aw%2F1@cam');
++check('userinfo is percent-decoded', $s && $$s{user} eq 'ad@min' && $$s{pass} eq 'p:w/1');
++$s = parse_neolink_url('neolink://cam');
++check('no userinfo gives undef user and pass', $s && !defined($$s{user}) && !defined($$s{pass}));
++
++check('toml_string quotes " and \\', toml_string('a"b\\c') eq '"a\\"b\\\\c"');
++check('toml_string escapes a newline', toml_string("a\nb") eq '"a\\u000Ab"');
++check('toml_string keeps UTF-8 bytes', toml_string("T\xC3\xBCr") eq "\"T\xC3\xBCr\"");
++check('toml_string(undef) is empty', toml_string(undef) eq '""');
++
++# One neolink per monitor: ZM_NEOLINK_PORT plus the monitor's Id.
++check('monitor 7 on base 8654 is port 8661', monitor_port(8654, 7) == 8661);
++check('the last port is 65535', monitor_port(65000, 535) == 65535 && !defined(monitor_port(65000, 536)));
++check('no port for id 0, a base of 0 or anything that is not a number',
++  !defined(monitor_port(8654, 0)) && !defined(monitor_port(0, 7)) && !defined(monitor_port('8654x', 7))
++  && !defined(monitor_port(8654, '7; rm')) && !defined(monitor_port(undef, 7)) && !defined(monitor_port(8654, undef)));
++
++my ($text, $cameras, $problems) = build_config(8654, []);
++check('no monitors: no configuration', !defined($text) && !@$problems);
++($text, $cameras, $problems) = build_config(8654, [ { Id=>1, Path=>'rtsp://cam/x', SecondPath=>'', User=>'u', Pass=>'p' } ]);
++check('no neolink monitor: no configuration', !defined($text));
++
++($text, $cameras, $problems) = build_config(8654, [
++  { Id=>3, Path=>'neolink://192.168.1.60',        SecondPath=>'neolink://192.168.1.60/sub', User=>'admin', Pass=>"pa\"ss\nbind = \"0.0.0.0\"" },
++  { Id=>4, Path=>'neolink://viewer:v1@192.168.1.61?channel=2', SecondPath=>'', User=>'ignored', Pass=>'ignored' },
++  { Id=>5, Path=>'neolink://192.168.1.62',        SecondPath=>'', User=>'', Pass=>'' },
++  { Id=>6, Path=>'neolink://192.168.1.60/sub',    SecondPath=>'', User=>'other', Pass=>'other' },
++  { Id=>7, Path=>'neolink://bad host',            SecondPath=>'', User=>'', Pass=>'' },
++]);
++check('binds to loopback on the given port', $text =~ /\Abind = "127\.0\.0\.1"\nbind_port = 8654\n/);
++check('exactly one bind line (a password cannot add one)', scalar(() = $text =~ /^bind\s*=/mg) == 1);
++check('the password is one quoted string', index($text, 'password = "pa\\"ss\\u000Abind = \\"0.0.0.0\\""'."\n") >= 0);
++check('three cameras', scalar(() = $text =~ /^\[\[cameras\]\]$/mg) == 3);
++check('a camera named by Path and SecondPath, and by two monitors, appears once',
++  scalar(() = $text =~ /^name = "192\.168\.1\.60_9000_0"$/mg) == 1);
++check('... and lists both monitors', join(',', @{$$cameras{'192.168.1.60_9000_0'}}) eq '3,6');
++check('the first monitor decides the credentials', $text !~ /"other"/);
++check('credentials in the url win over the monitor fields',
++  $text =~ /name = "192\.168\.1\.61_9000_2"\nusername = "viewer"\npassword = "v1"\naddress = "192\.168\.1\.61:9000"\nchannel_id = 2\n/);
++check('no user: admin; empty password: no password line',
++  $text =~ /name = "192\.168\.1\.62_9000_0"\nusername = "admin"\naddress = "192\.168\.1\.62:9000"\n/);
++check('every camera: no push registration, no idle disconnect, no test picture',
++  scalar(() = $text =~ /^push_notifications = false\nidle_disconnect = false\nuse_splash = false$/mg) == 3);
++check('the invalid path is reported and left out', @$problems == 1 && $$problems[0] =~ /^Monitor 7: Path / && $text !~ /bad host/);
++check('the report does not repeat the path (it may hold a password)', $$problems[0] !~ /bad host/);
++
++($text) = build_config(8654, [ { Id=>1, Path=>'neolink://[fd00::5]:9001', SecondPath=>'', User=>'a', Pass=>'b' } ]);
++check('an IPv6 address is bracketed', $text =~ /^address = "\[fd00::5\]:9001"$/m && $text =~ /^name = "fd00__5_9001_0"$/m);
++
++print($failures ? "$failures FAILED\n" : "all passed\n");
++exit($failures ? 1 : 0);
+diff --git a/tests/zm_utils.cpp b/tests/zm_utils.cpp
+index 5061ae85c..096b7d7fc 100644
+--- a/tests/zm_utils.cpp
++++ b/tests/zm_utils.cpp
+@@ -727,6 +727,56 @@ TEST_CASE("UrlHost") {
+   REQUIRE(UrlHost("") == "");
+ }
+ 
++TEST_CASE("IsNeolinkUrl") {
++  REQUIRE(IsNeolinkUrl("neolink://192.168.1.60"));
++  REQUIRE(IsNeolinkUrl("NEOLINK://cam"));
++  REQUIRE_FALSE(IsNeolinkUrl("rtsp://192.168.1.60/neolink://x"));
++  REQUIRE_FALSE(IsNeolinkUrl("neolink:/cam"));
++  REQUIRE_FALSE(IsNeolinkUrl(""));
++}
++
++TEST_CASE("NeolinkHelperUrl: the neolink RTSP url for a neolink:// path") {
++  // Defaults: port 9000, channel 0, the main stream.
++  REQUIRE(NeolinkHelperUrl("neolink://192.168.1.60", 8654) == "rtsp://127.0.0.1:8654/192.168.1.60_9000_0/mainStream");
++  REQUIRE(NeolinkHelperUrl("neolink://192.168.1.60/", 8654) == "rtsp://127.0.0.1:8654/192.168.1.60_9000_0/mainStream");
++  REQUIRE(NeolinkHelperUrl("neolink://192.168.1.60/main", 8654) == "rtsp://127.0.0.1:8654/192.168.1.60_9000_0/mainStream");
++  REQUIRE(NeolinkHelperUrl("neolink://192.168.1.60:9001/sub", 8654) == "rtsp://127.0.0.1:8654/192.168.1.60_9001_0/subStream");
++  REQUIRE(NeolinkHelperUrl("neolink://nvr.example.com/extern?channel=3", 9554) == "rtsp://127.0.0.1:9554/nvr.example.com_9000_3/externStream");
++  REQUIRE(NeolinkHelperUrl("Neolink://Cam-1.LAN?channel=0", 8654) == "rtsp://127.0.0.1:8654/cam-1.lan_9000_0/mainStream");
++  REQUIRE(NeolinkHelperUrl("neolink://[fd00::5]:9000/sub", 8654) == "rtsp://127.0.0.1:8654/fd00__5_9000_0/subStream");
++  REQUIRE(NeolinkHelperUrl("neolink://[fd00::5]", 8654) == "rtsp://127.0.0.1:8654/fd00__5_9000_0/mainStream");
++}
++
++TEST_CASE("NeolinkHelperUrl: credentials never reach the RTSP url") {
++  REQUIRE(NeolinkHelperUrl("neolink://admin:secret@192.168.1.60/sub", 8654) == "rtsp://127.0.0.1:8654/192.168.1.60_9000_0/subStream");
++  // A raw '@' and '/' in the password.
++  REQUIRE(NeolinkHelperUrl("neolink://admin:p@ss@192.168.1.60", 8654) == "rtsp://127.0.0.1:8654/192.168.1.60_9000_0/mainStream");
++  REQUIRE(NeolinkHelperUrl("neolink://admin@cam", 8654) == "rtsp://127.0.0.1:8654/cam_9000_0/mainStream");
++}
++
++TEST_CASE("NeolinkHelperUrl: anything else is refused") {
++  REQUIRE(NeolinkHelperUrl("rtsp://192.168.1.60/main", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam", 0) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam", 65536) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam:0", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam:", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam:70000", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam:90a0", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam/other", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam/main/extra", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam?channel=256", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam?channel=-1", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam?channel=1&x=2", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://cam?stream=sub", 8654) == "");
++  // The host goes into a config file and an RTSP path: no quotes, slashes or spaces.
++  REQUIRE(NeolinkHelperUrl("neolink://ca\"m", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://ca m", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://ca_m", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://[fd00::5", 8654) == "");
++  REQUIRE(NeolinkHelperUrl("neolink://[fd00::5]9000", 8654) == "");
++}
++
+ TEST_CASE("Utf8Sanitize") {
+   REQUIRE(Utf8Sanitize(std::string("")) == std::string(""));
+   REQUIRE(Utf8Sanitize(std::string("abc")) == std::string("abc"));
