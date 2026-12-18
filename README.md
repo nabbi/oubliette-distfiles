@@ -2,8 +2,8 @@
 
 Files that ebuilds in the [oubliette overlay](https://github.com/nabbi/oubliette-overlay)
 download: patches that a USE flag asks for, too large for an ebuild's `files/` directory or optional
-enough that they should not ship to every host, and the dependency tarballs of npm packages, which
-Portage's sandbox can't fetch at build time.
+enough that they should not ship to every host, and dependency tarballs (npm packages, and Rust crates where listing each
+one in the ebuild would run to hundreds of `SRC_URI` entries).
 
 [oubliette-patches](https://github.com/nabbi/oubliette-patches) is the other kind: Portage user
 patches, applied to every build of a package.
@@ -11,7 +11,7 @@ patches, applied to every build of a package.
 ## Layout
 
 `<category>/<package>/<name>.patch`, one file per feature, and
-`<category>/<package>/<package>-<version>-deps.tar.xz`, one per packaged version. An ebuild pins a
+`<category>/<package>/<package>-<version>-{deps,crates}.tar.xz`, one per packaged version. An ebuild pins a
 commit of this repository in `SRC_URI`:
 
 ```
@@ -33,3 +33,12 @@ Each patch says in its header which upstream commits it was made against and app
 
 The overlay's `scripts/npm-dist-deps <category>/<package> <npm-name> <version>` writes them here. A
 new version gets a new file; old ones stay for the ebuilds that pin them.
+
+## Crate tarballs
+
+| Tarball | Ebuild | What it holds |
+| --- | --- | --- |
+| `sys-apps/nono/nono-<version>-crates.tar.xz` | `sys-apps/nono` | the crates of `Cargo.lock` under `cargo_home/gentoo`, as `cargo.eclass` unpacks them. Their licenses are listed in the ebuild's `LICENSE`. |
+
+Made with `pycargoebuild --write-crate-tarball --crate-tarball-path <here> -i <ebuild> <source>/<member crate>`,
+which also fills the ebuild's crate `LICENSE+=`.
