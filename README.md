@@ -20,10 +20,5 @@ A patch that changes gets a new commit here; the ebuild then takes the new commi
 name, and its Manifest is regenerated. Commits are never rewritten: an ebuild somewhere may still
 point at them.
 
-## Patches
-
-| Patch | USE flag | What it does | License |
-| --- | --- | --- | --- |
-| `www-misc/zoneminder/neolink.patch` | `www-misc/zoneminder[neolink]` | `neolink://` Source Paths for Reolink cameras that only speak Baichuan (TCP 9000; no RTSP or ONVIF). ZoneMinder runs one [neolink](https://github.com/calebdame/neolink-hub) per such monitor on loopback and reads its RTSP stream, whenever neolink is installed where ZoneMinder looks for it (`ZM_PATH_NEOLINK`, by default `/usr/bin/neolink`). The user guide section in the patch says which neolink build is recommended and why. Not in upstream ZoneMinder. | GPL-2, as ZoneMinder |
 
 Each patch says in its header which upstream commits it was made against and applies to.
