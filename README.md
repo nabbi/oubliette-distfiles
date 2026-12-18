@@ -1,24 +1,35 @@
 # oubliette-distfiles
 
-Patches that ebuilds in the [oubliette overlay](https://github.com/nabbi/oubliette-overlay)
-download when a USE flag asks for them. They are too large for an ebuild's `files/` directory, or
-optional enough that they should not ship to every host.
+Files that ebuilds in the [oubliette overlay](https://github.com/nabbi/oubliette-overlay)
+download: patches that a USE flag asks for, too large for an ebuild's `files/` directory or optional
+enough that they should not ship to every host, and the dependency tarballs of npm packages, which
+Portage's sandbox can't fetch at build time.
 
 [oubliette-patches](https://github.com/nabbi/oubliette-patches) is the other kind: Portage user
 patches, applied to every build of a package.
 
 ## Layout
 
-`<category>/<package>/<name>.patch`, one file per feature. An ebuild pins a commit of this repository
-in `SRC_URI`:
+`<category>/<package>/<name>.patch`, one file per feature, and
+`<category>/<package>/<package>-<version>-deps.tar.xz`, one per packaged version. An ebuild pins a
+commit of this repository in `SRC_URI`:
 
 ```
-https://raw.githubusercontent.com/nabbi/oubliette-distfiles/<commit>/<category>/<package>/<name>.patch
+https://raw.githubusercontent.com/nabbi/oubliette-distfiles/<commit>/<category>/<package>/<file>
 ```
 
-A patch that changes gets a new commit here; the ebuild then takes the new commit and a new distfile
+A file that changes gets a new commit here; the ebuild then takes the new commit and a new distfile
 name, and its Manifest is regenerated. Commits are never rewritten: an ebuild somewhere may still
 point at them.
 
 
 Each patch says in its header which upstream commits it was made against and applies to.
+
+## npm dependency tarballs
+
+| Tarball | Ebuild | What it holds |
+| --- | --- | --- |
+| `dev-util/pi-coding-agent/pi-coding-agent-<version>-deps.tar.xz` | `dev-util/pi-coding-agent` | `node_modules` and `package-lock.json` of `@earendil-works/pi-coding-agent`: production dependencies only, installed with `--ignore-scripts`. Their licenses are those of the npm packages inside, which the ebuild's `LICENSE` lists. |
+
+The overlay's `scripts/npm-dist-deps <category>/<package> <npm-name> <version>` writes them here. A
+new version gets a new file; old ones stay for the ebuilds that pin them.
