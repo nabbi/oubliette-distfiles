@@ -2,7 +2,7 @@
 
 Files that ebuilds in the [oubliette overlay](https://github.com/nabbi/oubliette-overlay)
 download: patches that a USE flag asks for, too large for an ebuild's `files/` directory or optional
-enough that they should not ship to every host, and dependency tarballs (npm packages, and Rust crates where listing each
+enough that they should not ship to every host, and dependency tarballs (npm packages, Go modules without a golang-dist fork, and Rust crates where listing each
 one in the ebuild would run to hundreds of `SRC_URI` entries).
 
 [oubliette-patches](https://github.com/nabbi/oubliette-patches) is the other kind: Portage user
@@ -11,7 +11,7 @@ patches, applied to every build of a package.
 ## Layout
 
 `<category>/<package>/<name>.patch`, one file per feature, and
-`<category>/<package>/<package>-<version>-{deps,crates}.tar.xz`, one per packaged version. An ebuild pins a
+`<category>/<package>/<package>-<version>-{deps,vendor,crates}.tar.xz`, one per packaged version. An ebuild pins a
 commit of this repository in `SRC_URI`:
 
 ```
@@ -33,6 +33,15 @@ Each patch says in its header which upstream commits it was made against and app
 
 The overlay's `scripts/npm-dist-deps <category>/<package> <npm-name> <version>` writes them here. A
 new version gets a new file; old ones stay for the ebuilds that pin them.
+
+## Go vendor tarballs
+
+| Tarball | Ebuild | What it holds |
+| --- | --- | --- |
+| `media-video/go2rtc/go2rtc-<version>-vendor.tar.xz` | `media-video/go2rtc` | `go mod vendor` of the upstream tag, as `<package>-<version>/vendor`, so it unpacks into the ebuild's `S`. Their licenses are listed in the ebuild's `LICENSE`. |
+
+The overlay's `scripts/go-dist-vendor <category>/<package> <owner/repo> <tag>` writes them here. Go packages
+that have a golang-dist fork (`scripts/golang-dist-deps`) get their deps tarball from the fork's releases instead.
 
 ## Crate tarballs
 
